@@ -10,8 +10,6 @@
 	#
 	# Lock down variables
 	PROMPT_COMMAND='history -a; history -w'
-	UID="$(< /proc/self/loginuid)"
-	[[ ${UID} == 4294967295 ]] && UID="$(id -u)"
 	USER="$(id -n -u "${UID}")"
 	HOME=~${USER}
 	LOGNAME="${USER}"
@@ -22,12 +20,6 @@
 	HISTIGNORE=''
 	HISTCONTROL='ignoreboth'
 	HOSTNAME="$(hostname)"
-	TTY="$(tty)"
-	TTY="${TTY##*/}"
-	SSH_TTY="${TTY}"
-	for var in SSH_CONNECTION SSH_CLIENT; do
-		[[ -z "${var}" ]] && "${var}=Local"
-	done
 	declare -r -x UID USER HOME LOGNAME LD_PRELOAD HISTFILE HISTSIZE HISTFILESIZE HISTIGNORE HISTCONTROL HOSTNAME SSH_CONNECTION TTY SSH_TTY SSH_CLIENT SSH_ORIGINAL_COMMAND
 	#
 	# Remove usage of commands which allow bypasses or unauthorized forensics
