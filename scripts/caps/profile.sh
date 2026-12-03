@@ -108,3 +108,27 @@ declare -A slug=(
 while IFS='' read -r -d '' index; do
 	profile+=("${slug["${index}"]}")
 done < <(PS2='Select miscelaneous configurations to apply' cl-new -m -o "${!slug[@]}")
+
+
+
+
+
+#
+# Apply
+#
+mapfile -t -d '' existing < <(find /etc/profile.d -type f -name 'linsec-profile-*.sh')
+if ((${#existing[@]})); then
+	log w 'Confirmed presence of existing Linsec shell profile(s).'
+	selection="$(PS2='Delete, disable or keep?' cl-new Keep Disable Delete)"
+	case "${selection}" in
+	'Disable')
+		for path in "${existing[@]}"; do
+			mv -v -- "${path}"{,'.bak'}
+		done
+		;;
+	'Delete')
+		rm -v -- "${existing[@]}"
+		;;
+	esac
+fi
+printf '%s' "${profile[@]}" >"/etc/profile.d/linsec-profile-$(date +%s).sh"
