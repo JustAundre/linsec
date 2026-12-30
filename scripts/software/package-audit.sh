@@ -37,14 +37,19 @@ services=(
 # Identify Common Unauthorized Software
 #
 log i 'Querying for common unauthorized software (this will take a while)...'
-mapfile -t paths < <(which "${badware[@]}" "${crackers[@]}" 2>/dev/null | xargs realpath)
-for path in "${paths[@]}"; do
-	pkg="$(ufpm query-owner "${path}")"
-	if [[ -n ${pkg} ]]; then
-		# Package identified by package manager
-		identified_pkgs+=("${pkg}")
-	fi
-done
+packages_for_commands() {
+	local binary path owner
+	for binary in "$@"; do
+		path="$(type -P -- "${binary}")" || continue
+		path="$(realpath -e -- "${path}")" || continue
+		if IFS= read -r -d '' owner < <(ufpm query-owner "${path}") && [[ -n ${owner} ]]; then
+			printf '%s\n' "${owner}"
+		else
+			log w "Could not identify the package owning ${path@Q}" >&2
+		fi
+	done
+}
+mapfile -t identified_pkgs < <(packages_for_commands "${badware[@]}" "${crackers[@]}" | sort -u)
 
 
 
@@ -55,16 +60,16 @@ done
 #
 log i 'Querying for binaries with no associated package (this will take a while)...'
 IFS=':' read -r -a PATH_array <<<"${PATH}"
-while IFS='' read -r -d '' path; do
-	pkg="$(ufpm query-owner "${path}")"
-	if [[ -z ${pkg} ]]; then
-		# Binary not associated with any package
-		unidentified_pkgs+=("${pkg}")
-	fi
+# A failed lookup is not evidence that a file is safe to delete.
+while IFS='' read -r -d '' bin; do
+	ufpm query-owner "${bin}" >/dev/null || printf '%q\n' "${bin}"
 done < <(
 	find "${PATH_array[@]}" -type f -executable -exec realpath -z {} + |
 		sort -uz
-)
+) >"${log_dir}/unknown-package-owners.txt"
+if [[ -s ${log_dir}/unknown-package-owners.txt ]]; then
+	log w "Review binaries with unknown package owners in ${log_dir}/unknown-package-owners.txt"
+fi
 
 
 
@@ -74,13 +79,7 @@ done < <(
 # Identify Services
 #
 log i 'Querying for common services (this will take a while)...'
-mapfile -t paths < <(which "${services[@]}" 2>/dev/null | xargs realpath)
-for path in "${paths[@]}"; do
-	pkg="$(ufpm query-owner "${path}")"
-	if [[ -n ${pkg} ]]; then
-		identified_services+=("${pkg}")
-	fi
-done
+mapfile -t identified_services < <(packages_for_commands "${services[@]}" | sort -u)
 
 
 
@@ -89,9 +88,14 @@ done
 #
 # Query User for Removal
 #
-mapfile -t -d '' selections_1 < <(PS2='Select identified potentially unwanted software to remove' cl-new -m -o "${identified_pkgs[@]}")
-mapfile -t -d '' selections_2 < <(PS2='Select services to remove' cl-new -m -o "${identified_services[@]}")
-((${#selections_1[@]} + ${#selections_2[@]})) && for selection in "${selections_1[@]}" "${selections_2[@]}"; do
+selections=()
+if ((${#identified_pkgs[@]})); then
+	mapfile -t -d '' selections < <(PS2='Select identified potentially unwanted software to remove' cl-new -m -o -- "${identified_pkgs[@]}")
+fi
+if ((${#identified_services[@]})); then
+	mapfile -t -d '' -O "${#selections[@]}" selections < <(PS2='Select services to remove' cl-new -m -o -- "${identified_services[@]}")
+fi
+for selection in "${selections[@]}"; do
 	case "${pkg_backend}" in
 	'apt-get')
 		"${pkg_backend}" remove --purge -y "${selection}"
@@ -107,4 +111,3 @@ mapfile -t -d '' selections_2 < <(PS2='Select services to remove' cl-new -m -o "
 		;;
 	esac
 done
-PS2='Select binaries with no associated package to remove' cl-new -m -o "${unidentified_pkgs[@]}" | xargs -0 rm -v

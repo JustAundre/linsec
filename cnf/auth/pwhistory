@@ -1,0 +1,8 @@
+Name: Linsec password history
+Default: no
+Priority: 1023
+Password-Type: Primary
+Password:
+	requisite	pam_pwhistory.so use_authtok remember=@COUNT@
+Password-Initial:
+	requisite	pam_pwhistory.so remember=@COUNT@

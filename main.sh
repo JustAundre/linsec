@@ -129,7 +129,14 @@ mapfile -t ldds < <(
 		xargs -r -d '\n' realpath -e |
 		sort -u
 )
-ufpm query-owner "${ldds[@]}"
+mapfile -t -d '' owners < <(ufpm query-owner "${ldds[@]}")
+for i in "${!ldds[@]}"; do
+	if [[ -n ${owners[i]} ]]; then
+		log i "${ldds[i]@Q} belongs to ${owners[i]@Q}"
+	else
+		log w "Could not identify the package owning ${ldds[i]@Q}"
+	fi
+done
 pause 0
 
 

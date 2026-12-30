@@ -11,13 +11,17 @@ mapfile -t shells < <(grep -E '^/' /etc/shells)
 #
 # Compile vanity tags for display in checklists
 # Create reverse-lookup associative array for matching backwards-matching from vanity to IDs
-# Note: the acceptance of system users returns 0 ((falsy)), so it is inverted to match the expected behavior
-confirm 'Include system users'
-include_sys_users="${?}"
+# Keep low-UID accounts with interactive shells visible in either mode.
+exclude_nonlogin=0
+if confirm 'Exclude accounts with nologin or false shells from audit'; then
+	exclude_nonlogin=1
+fi
 declare -A reverse_lookup
 for entry in "${passwd_arr[@]}"; do
 	IFS=':' read -r -d $'\n' user _ uid gid _ _ shell <<<"${entry}"
-	((include_sys_users)) || [[ "${shell}" =~ /(nologin|false)$ ]] && continue
+	if ((exclude_nonlogin)) && [[ ${shell} =~ /(nologin|false)$ ]]; then
+		continue
+	fi
 	user_vanities+=("$(id -- "${user}") sh=${shell@Q}")
 	reverse_lookup["${user_vanities["$((${#user_vanities[@]} - 1))"]}"]="${user}"
 done
@@ -49,9 +53,6 @@ for selection in "${selections[@]}"; do
 		'Change GID'
 		'Change supplementary groups'
 	)
-	for choice in "${!choices[@]}"; do
-		declare index["${choice}"]=0
-	done
 	mapfile -t -d '' selections_2 < <(PS2='Modifying user: '"${selection}" cl-new -m -o "${choices[@]}")
 	for selection_2 in "${selections_2[@]}"; do
 		index["${selection_2}"]=1
@@ -70,18 +71,17 @@ for selection in "${selections[@]}"; do
 		continue
 	fi
 	user="${reverse_lookup["${selection}"]}"
-	if ((index['Delete user'])); then
-		[[ ${user} == "$(logname)" || ${user} == 'root' ]] &&
-			confirm "Are you really sure you want to delete ${user@Q}?" &&
-			userdel -r -f "${user}"
-	fi
-	if ((index['Lock user'])); then
-		if [[ ${user} == "$(logname)" || ${user} == root ]]; then
-			confirm "Are you really sure you want to lock ${user@Q}" &&
-			passwd "${user}" -l
-		else
-			passwd "${user}" -l
+	if ((index['Delete user'] || index['Lock user'])); then
+		action=lock
+		((index['Delete user'])) && action=delete
+		if [[ ${user} == root || ${user} == "${SUDO_USER:-}" || ${user} == "$(logname 2>/dev/null)" ]]; then
+			confirm "Are you really sure you want to ${action} ${user@Q}" || continue
 		fi
+		if [[ ${action} == delete ]]; then
+			userdel -r -f "${user}"
+			continue
+		fi
+		passwd -l "${user}"
 	fi
 	if ((index['Remove password'])); then
 		passwd "${user}" -d
@@ -126,7 +126,9 @@ for selection in "${selections[@]}"; do
 		for selection_3 in "${selections_3[@]}"; do
 			supplementary_groups+=("${reverse_lookup["${selection_3}"]}")
 		done
-		supplementary_groups="${supplementary_groups[*]}"
-		((${#supplementary_groups})) && usermod -G "${supplementary_groups// /,}" "${user}"
+		group_list="${supplementary_groups[*]}"
+		if [[ -n ${group_list} ]]; then
+			usermod -G "${group_list// /,}" "${user}"
+		fi
 	fi
 done

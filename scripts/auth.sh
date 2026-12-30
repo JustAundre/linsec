@@ -26,15 +26,15 @@ declare -A slug=(
 	['Reject passwordless logins']='nonullok'
 	['Setup AuditD TTY logging']='audit_tty'
 )
+if [[ ${family} == debian ]]; then
+	slug['Enforce password history']='remember'
+fi
 #
 # Per-distro PAM options' slugs
 declare -A flag=(
 	[fedora:pwquality]='with-pwquality'
-	[debian:pwquality]='with-pwquality'
 	[fedora:faillock]='with-faillock'
-	[debian:faillock]='with-faillock'
 	[fedora:nonullok]='without-nullok'
-	[debian:audit_tty]='audit_tty'
 )
 #
 # Per-distro custom PAM configurations' slugs
@@ -60,8 +60,8 @@ log i '(Re)installing PAM modules...'
 case "${pkg_backend}" in
 'apt-get')
 	"${pkg_backend}" install --reinstall -y -o Dpkg::Options::='--force-confmiss'\
-		sssd libpam-pwquality libpam-runtime libpam-modules\
-;;
+		sssd libpam-pwquality libpam-runtime libpam-modules || exit 1
+	;;
 'dnf'|'yum')
 	"${pkg_backend}" reinstall -y\
 		sssd libpwquality
@@ -76,14 +76,18 @@ case "${pkg_backend}" in
 ;;
 esac
 #
-# Distro-agonostic PAM configurations
+# Distro-agnostic PAM configurations
 args=()
+history_count=''
 fedora_audit_tty=0
 for selection in "${selections[@]}"; do
 	key="${family}:${slug[${selection}]}"
 	[[ -n ${flag[${key}]} ]] && args+=("${flag[${key}]}")
 	for pair in ${files[${key}]}; do
-		install -m 640 -o 0 -g 0 -D -v "cnf/auth/${pair%%:*}" "${pair#*:}"
+		install -m 640 -o 0 -g 0 -D -v "cnf/auth/${pair%%:*}" "${pair#*:}" || exit 1
+		if [[ ${pair#*:} == /usr/share/pam-configs/* ]]; then
+			args+=("${pair%%:*}")
+		fi
 	done
 	case "${key}" in
 	debian:minlen)
@@ -102,19 +106,18 @@ for selection in "${selections[@]}"; do
 			log i "Minimum password length set to ${response}."
 		;;
 	debian:remember)
-		if grep -q -E 'pam_unix\.so.+remember=' /usr/share/pam-configs/unix; then
-			log w 'A minimum password length is already being enforced.'
-			confirm 'Continue anyway' || continue
-		fi
-		echo 'Enter a minimum password length (default 14):'
-		response=''
-		while [[ ! ${response} =~ ^[0-9]+$ ]]; do
-			read -e -r -p '> ' response
-			[[ -z ${response} ]] && response=14
-			[[ ! ${response} =~ ^[0-9]+$ ]] && log e 'Please enter a valid positive integer.'
+		# Run after pwquality (1024) and before unix (256). With no previous
+		# password module, PAM uses Password-Initial to collect the new token.
+		while true; do
+			read -e -r -p 'Number of previous passwords to remember (default 14): ' response || exit 1
+			response="${response:-14}"
+			[[ ${response} =~ ^[1-9][0-9]{0,2}$ ]] && ((response <= 400)) && break
+			log e 'Enter a password history count from 1 to 400.'
 		done
-		sed -i "\\${sed_delim}pam_unix\.so${sed_delim}s${sed_delim}\$${sed_delim}	remember=${response}${sed_delim}" /usr/share/pam-configs/unix &&
-			log i "Minimum password length set to ${response}."
+		profile="$(sed "s/@COUNT@/${response}/g" cnf/auth/pwhistory)" || exit 1
+		install -m 640 -o 0 -g 0 -D -v /dev/stdin /usr/share/pam-configs/linsec-pwhistory <<<"${profile}" || exit 1
+		args+=('linsec-pwhistory')
+		history_count="${response}"
 		;;
 	debian:nonullok)
 		if ! grep -q nullok /usr/share/pam-configs/unix; then
@@ -174,7 +177,16 @@ debian)
 		args+=('gnome-keyring')
 		log i 'Detected gnome-keyring, enabling PAM module.'
 	fi
-	((${#selections[@]})) && DEBIAN_FRONTEND=noninteractive pam-auth-update --force --package --enable unix limits mkhomedir sss umask "${args[@]}"
+	if ((${#selections[@]})); then
+		DEBIAN_FRONTEND=noninteractive pam-auth-update --force --package --enable unix limits mkhomedir sss umask "${args[@]}" || exit 1
+	fi
+	if [[ -n ${history_count} ]]; then
+		if ! grep -Eq "^[[:space:]]*password[[:space:]]+requisite[[:space:]]+pam_pwhistory[.]so[[:space:]]+.*remember=${history_count}([[:space:]]|$)" /etc/pam.d/common-password; then
+			log e 'Password history was not applied. Review /etc/pam.d/common-password.'
+			exit 1
+		fi
+		log i "Password history configured to remember ${history_count} passwords."
+	fi
 	;;
 freebsd)
 	# Download base image for FreeBSD system
